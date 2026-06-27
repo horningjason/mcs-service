@@ -1,0 +1,115 @@
+openapi: "3.0.3"
+info:
+  title: MSAG Conversion Service — MSAGtoPIDFLO
+  version: "1.0"
+  description: >
+    MSAG Conversion Service (MCS) MSAGtoPIDFLO function as defined in
+    NENA-STA-010.3f-2021 §4.4 and specified in MCS Algorithm Specification v8.
+    Converts a legacy MSAG-formatted ALI address to a PIDF-LO civic address.
+
+paths:
+  /MsagToPidfLo:
+    post:
+      summary: Convert MSAG ALI address to PIDF-LO
+      operationId: msagToPidfLo
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: string
+              description: |
+                A STA-015 Version 4 StreetAddressType XML document serialized as
+                a JSON string (NENA-STA-010.3f-2021 §4.4.2,
+                NENA-STA-015.10.1-2026 §14 and §15.5).
+
+                The XML root element name is not validated; address components
+                are extracted from immediate child elements by local name,
+                ignoring any XML namespace prefix.
+
+                Required child elements:
+                  <HouseNum>        — ALI HOUSE NUMBER (non-negative integer)
+                  <StreetName>      — ALI STREET (matched against RCL LSt_Name)
+                  <MSAGCommunity>   — ALI COMMUNITY (matched against MSAGComm_L/R)
+                  <StateProvince>   — ALI STATE (two-letter US abbreviation)
+
+                Optional child elements:
+                  <PrefixDirectional> — pre-directional; filter step 2 skipped if absent
+                  <StreetSuffix>      — street type; filter step 4 skipped if absent
+                  <PostDirectional>   — post-directional; filter step 4b skipped if absent
+                  <HouseNumSuffix>    — passed through to ca:HNS (GAP-MCS-001)
+                  <Location>          — passed through to ca:LOC (§5.2)
+            example: "<MsagAddress><HouseNum>125</HouseNum><StreetName>MEADOW</StreetName><StreetSuffix>DR</StreetSuffix><MSAGCommunity>BEULAH</MSAGCommunity><StateProvince>ND</StateProvince></MsagAddress>"
+      responses:
+        "200":
+          description: >
+            Data successfully converted. Body contains a PidfLoData object
+            with the assembled PIDF-LO civic address XML string.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PidfLoData"
+        "307":
+          description: >
+            Temporary redirect. The MCS does not hold authoritative data for
+            the submitted state but has been provisioned with a referral URI.
+            The client SHOULD resubmit the request to the URI in the Location
+            header. (NENA-STA-010.3f-2021 §4.4.2)
+          headers:
+            Location:
+              description: URI of the MCS authoritative for the submitted state.
+              schema:
+                type: string
+                format: uri
+        "454":
+          description: >
+            Unspecified error. Covers Gate 0 structural conformance failures
+            (malformed JSON, invalid XML, missing or invalid required elements)
+            and Gate 3 GIS data quality failures (required NG9-1-1 field absent
+            from matched RCL record). Body contains a human-readable error
+            description.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "468":
+          description: >
+            No address found. The progressive filter did not identify a unique
+            matching RCL record. Covers both zero-match and multi-match
+            (ambiguous) outcomes. Body indicates which condition occurred.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "469":
+          description: Unknown MCS/GCS. The request referenced an unknown service.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+components:
+  schemas:
+    PidfLoData:
+      type: object
+      required:
+        - pidfLoAddress
+      properties:
+        pidfLoAddress:
+          type: string
+          description: >
+            PIDF-LO presence document XML string assembled from the NG9-1-1
+            standardised fields of the matched RCL record. Conforms to
+            RFC 4119, RFC 5139, RFC 5491, and NENA CLDXF-US (STA-004.2-2024).
+            All three namespace prefixes (ca:, cae:, cdx2:) are declared on
+            the root <presence> element per MCS Algorithm Specification v8 §1.2.
+          example: |
+            <?xml version='1.0' encoding='UTF-8'?>
+            <presence xmlns="urn:ietf:params:xml:ns:pidf" ...>...</presence>
+
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+          description: Human-readable description of the error condition.

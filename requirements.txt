@@ -1,0 +1,12 @@
+fastapi>=0.136.0
+uvicorn[standard]>=0.46.0
+geopandas>=1.1.0
+lxml>=5.0.0
+pydantic>=2.0.0
+pyogrio>=0.10.0
+python-dotenv>=1.0.0
+openpyxl>=3.0.0
+python-multipart>=0.0.9
+httpx==0.28.1
+requests>=2.32.0
+sipmessage==0.7.1
