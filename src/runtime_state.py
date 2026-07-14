@@ -7,6 +7,7 @@ No business logic — only state and the minimal setup needed to initialize it.
 
 from __future__ import annotations
 
+import datetime
 import json
 import logging
 import os
@@ -15,6 +16,8 @@ from typing import Optional
 import pandas as pd
 from dotenv import load_dotenv
 load_dotenv()
+
+from i3_fe_core.time.ntp import NtpClient
 
 # ---------------------------------------------------------------------------
 # Logging setup
@@ -59,3 +62,23 @@ rcl_layer: str = os.environ.get("MCS_RCL_LAYER", "RoadCenterLine")
 
 rcl: pd.DataFrame = pd.DataFrame()
 rcl_by_state: dict[str, pd.DataFrame] = {}
+
+# ---------------------------------------------------------------------------
+# i3-fe-core components (populated at startup via core_components.build_core_components())
+# ---------------------------------------------------------------------------
+
+state_store = None
+element_notifier = None
+service_notifier = None
+logging_client = None
+_ntp_client: Optional[NtpClient] = None
+
+
+def now() -> datetime.datetime:
+    """Current UTC time, corrected by the NTP client's measured offset
+    (NENA-STA-010.3f-2021 §2.2). Falls back to the host clock when no NTP
+    sample is available yet or NTP is unconfigured."""
+    base = datetime.datetime.now(datetime.timezone.utc)
+    if _ntp_client is not None and _ntp_client.offset is not None:
+        base += datetime.timedelta(seconds=_ntp_client.offset)
+    return base
