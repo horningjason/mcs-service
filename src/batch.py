@@ -103,18 +103,25 @@ def _partition_by_state(rcl_subset: pd.DataFrame) -> dict[str, pd.DataFrame]:
 # Batch processor
 # ---------------------------------------------------------------------------
 
-async def process_batch(
-    file: UploadFile,
+def build_batch_zip(
+    raw: bytes,
     converter: Callable[..., tuple[int, dict]],
-) -> StreamingResponse:
-    filename = file.filename or ""
-    if not filename.lower().endswith(".dat"):
-        raise HTTPException(
-            status_code=400,
-            detail="Only .dat files are accepted by this endpoint.",
-        )
+    on_progress: Callable[[int, int, int], None] | None = None,
+) -> bytes:
+    """
+    Core synchronous batch pipeline: decode raw (a fixed-width STA-015 v2.1
+    file's bytes), run every 'I' record through converter, and return the
+    result ZIP as bytes.
 
-    raw = await file.read()
+    Factored out of process_batch() so src/batch_jobs.py can run it on a
+    background thread and report real per-record progress via on_progress
+    (processed_count, total_count, record_http_status) — process_batch()
+    itself calls this with on_progress=None and is otherwise unchanged.
+    record_http_status lets a caller tally success/failure live without
+    re-parsing the ZIP. If on_progress raises, the exception propagates out
+    of build_batch_zip immediately (no ZIP is built) — src/batch_jobs.py
+    uses this to implement cancellation.
+    """
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -128,11 +135,14 @@ async def process_batch(
     # any record's true match must have MSAGComm_L/R equal to that record's
     # own submitted community — which, by construction, is itself one of the
     # values collected here — so this can never exclude a row a record would
-    # otherwise have matched.
+    # otherwise have matched. Also counts total 'I' records so on_progress
+    # callers know the denominator before the second pass starts.
     communities: set[str] = set()
+    total_records = 0
     for line in lines:
         if not line or line[0] != "I":
             continue
+        total_records += 1
         c = _field(line, 94, 125)
         if c:
             communities.add(c.upper())
@@ -159,6 +169,7 @@ async def process_batch(
 
     success_lines: list[str] = []
     failure_lines: list[str] = []
+    processed = 0
 
     for line in lines:
         if not line or line[0] != "I":
@@ -209,6 +220,10 @@ async def process_batch(
             error_detail = _one_line(body.get("error", body.get("Location", str(body))))
             failure_lines.append(f"{original}\t{status}\t{error_detail}")
 
+        processed += 1
+        if on_progress is not None:
+            on_progress(processed, total_records, status)
+
     del rcl_subset
 
     total = len(success_lines) + len(failure_lines)
@@ -226,10 +241,25 @@ async def process_batch(
         zf.writestr("failed.dat", "\n".join(failure_lines))
         zf.writestr("summary.txt", "\n".join(summary_lines))
 
-    buf.seek(0)
+    return buf.getvalue()
+
+
+async def process_batch(
+    file: UploadFile,
+    converter: Callable[..., tuple[int, dict]],
+) -> StreamingResponse:
+    filename = file.filename or ""
+    if not filename.lower().endswith(".dat"):
+        raise HTTPException(
+            status_code=400,
+            detail="Only .dat files are accepted by this endpoint.",
+        )
+
+    raw = await file.read()
+    zip_bytes = build_batch_zip(raw, converter)
 
     return StreamingResponse(
-        buf,
+        io.BytesIO(zip_bytes),
         media_type="application/zip",
         headers={"Content-Disposition": "attachment; filename=mcs_batch_results.zip"},
     )

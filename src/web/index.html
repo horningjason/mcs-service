@@ -105,6 +105,7 @@
     border-bottom: 1px solid var(--gridline);
   }
   .card-body { padding: 20px; }
+  .hidden { display: none !important; }
 
   .dropzone {
     border: 2px dashed var(--border);
@@ -123,6 +124,14 @@
   .dropzone .icon { font-size: 28px; margin-bottom: 8px; }
   .dropzone .hint { font-size: 11px; color: var(--text-muted); margin-top: 6px; }
   .dropzone input[type=file] { display: none; }
+
+  .field-error {
+    display: none;
+    margin-top: 10px;
+    font-size: 12px;
+    color: var(--status-critical);
+  }
+  .field-error.shown { display: block; }
 
   .file-row {
     display: none;
@@ -156,9 +165,18 @@
     font-size: 13px;
     font-weight: 600;
     cursor: pointer;
+    text-decoration: none;
+    display: inline-block;
   }
   .btn:hover { background: var(--accent-hover); }
   .btn:disabled { background: var(--text-muted); cursor: not-allowed; }
+  .btn-outline {
+    background: transparent;
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+  }
+  .btn-outline:hover { background: var(--page); color: var(--text-primary); }
+  .btn-outline:disabled { background: transparent; color: var(--text-muted); }
 
   .spinner {
     display: none;
@@ -173,27 +191,75 @@
 
   .status-text { font-size: 12px; color: var(--text-secondary); }
 
+  .progress { margin-top: 4px; }
+  .progress-track {
+    height: 6px;
+    border-radius: 999px;
+    background: var(--gridline);
+    overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%;
+    width: 0%;
+    background: var(--accent);
+    border-radius: 999px;
+    transition: width .3s ease;
+  }
+  .progress.indeterminate .progress-fill {
+    width: 30% !important;
+    transition: none;
+    animation: indeterminate 1.1s ease-in-out infinite;
+  }
+  @keyframes indeterminate {
+    0%   { transform: translateX(-100%); }
+    100% { transform: translateX(333%); }
+  }
+  .progress-label {
+    margin-top: 6px;
+    font-size: 11px;
+    color: var(--text-muted);
+    display: flex;
+    justify-content: space-between;
+  }
+
+  .result-stats {
+    display: flex;
+    gap: 22px;
+    margin-bottom: 10px;
+  }
+  .result-stats .stat-box { display: flex; flex-direction: column; gap: 2px; }
+  .result-stats .value {
+    font-size: 18px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+  .result-stats .label {
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+    color: var(--text-muted);
+  }
+
   .result {
-    display: none;
-    margin-top: 18px;
+    margin-top: 4px;
     padding: 12px 14px;
     border-radius: 6px;
     font-size: 12px;
   }
-  .result.shown { display: block; }
   .result.ok {
     background: var(--status-good-bg);
     border: 1px solid var(--status-good);
+    color: var(--text-primary);
+  }
+  .result.warn {
+    background: var(--status-warning-bg);
+    border: 1px solid var(--status-warning);
     color: var(--text-primary);
   }
   .result.err {
     background: var(--status-critical-bg);
     border: 1px solid var(--status-critical);
     color: var(--text-primary);
-  }
-  .result a {
-    color: var(--accent);
-    font-weight: 600;
   }
 
   footer {
@@ -217,25 +283,52 @@
   <div class="card">
     <h2>Convert a SOI file</h2>
     <div class="card-body">
-      <label class="dropzone" id="dropzone" for="file-input">
-        <div class="icon">&#8681;</div>
-        <div>Drop a <code>.dat</code> file here, or click to browse</div>
-        <div class="hint">STA-015 v2.1 fixed-width ALI / SOI file</div>
-        <input type="file" id="file-input" accept=".dat">
-      </label>
 
-      <div class="file-row" id="file-row">
-        <span class="name" id="file-name"></span>
-        <button class="remove" id="file-remove" title="Remove">&#10005;</button>
+      <div id="upload-section">
+        <label class="dropzone" id="dropzone" for="file-input">
+          <div class="icon">&#8681;</div>
+          <div>Drop a <code>.dat</code> file here, or click to browse</div>
+          <div class="hint">STA-015 v2.1 fixed-width ALI / SOI file</div>
+          <input type="file" id="file-input" accept=".dat">
+        </label>
+
+        <div class="field-error" id="file-error"></div>
+
+        <div class="file-row" id="file-row">
+          <span class="name" id="file-name"></span>
+          <button class="remove" id="file-remove" title="Remove">&#10005;</button>
+        </div>
+
+        <div class="actions">
+          <button class="btn" id="convert-btn" disabled>Convert</button>
+        </div>
       </div>
 
-      <div class="actions">
-        <button class="btn" id="convert-btn" disabled>Convert</button>
-        <span class="spinner" id="spinner"></span>
-        <span class="status-text" id="status-text"></span>
+      <div id="processing-section" class="hidden">
+        <div class="progress" id="progress">
+          <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+          <div class="progress-label">
+            <span id="progress-detail"></span>
+            <span id="progress-elapsed"></span>
+          </div>
+        </div>
+
+        <div class="actions">
+          <span class="spinner" id="spinner"></span>
+          <span class="status-text" id="status-text"></span>
+          <div class="spacer"></div>
+          <button class="btn btn-outline" id="cancel-btn">Cancel</button>
+        </div>
       </div>
 
-      <div class="result" id="result"></div>
+      <div id="result-section" class="hidden">
+        <div class="result" id="result"></div>
+        <div class="actions">
+          <a class="btn hidden" id="download-link" href="#" download="mcs_batch_results.zip">Download results (.zip)</a>
+          <button class="btn btn-outline" id="reset-btn">Convert another file</button>
+        </div>
+      </div>
+
     </div>
   </div>
 </main>
@@ -243,29 +336,59 @@
 <footer>NENA-STA-010.3f-2021 &sect;4.4 — MsagToPidfLoBatch is a non-standard batch extension</footer>
 
 <script>
+const uploadSection     = document.getElementById("upload-section");
+const processingSection = document.getElementById("processing-section");
+const resultSection     = document.getElementById("result-section");
+
 const dropzone   = document.getElementById("dropzone");
 const fileInput  = document.getElementById("file-input");
+const fileError  = document.getElementById("file-error");
 const fileRow    = document.getElementById("file-row");
 const fileName   = document.getElementById("file-name");
 const fileRemove = document.getElementById("file-remove");
 const convertBtn = document.getElementById("convert-btn");
+
 const spinner    = document.getElementById("spinner");
 const statusText = document.getElementById("status-text");
-const result     = document.getElementById("result");
+const cancelBtn  = document.getElementById("cancel-btn");
+const progress   = document.getElementById("progress");
+const progressFill    = document.getElementById("progress-fill");
+const progressDetail  = document.getElementById("progress-detail");
+const progressElapsed = document.getElementById("progress-elapsed");
 
-let selectedFile = null;
+const result       = document.getElementById("result");
+const downloadLink  = document.getElementById("download-link");
+const resetBtn      = document.getElementById("reset-btn");
+
+let selectedFile  = null;
+let currentJobId  = null;
+
+function showSection(name) {
+  uploadSection.classList.toggle("hidden", name !== "upload");
+  processingSection.classList.toggle("hidden", name !== "processing");
+  resultSection.classList.toggle("hidden", name !== "result");
+}
+
+function showFileError(msg) {
+  fileError.textContent = msg;
+  fileError.classList.add("shown");
+}
+function hideFileError() {
+  fileError.classList.remove("shown");
+  fileError.textContent = "";
+}
 
 function setFile(file) {
   if (!file) return;
   if (!file.name.toLowerCase().endsWith(".dat")) {
-    showResult(false, `"${file.name}" is not a .dat file.`);
+    showFileError(`"${file.name}" is not a .dat file.`);
     return;
   }
+  hideFileError();
   selectedFile = file;
   fileName.textContent = file.name;
   fileRow.classList.add("shown");
   convertBtn.disabled = false;
-  result.classList.remove("shown");
 }
 
 function clearFile() {
@@ -273,6 +396,7 @@ function clearFile() {
   fileInput.value = "";
   fileRow.classList.remove("shown");
   convertBtn.disabled = true;
+  hideFileError();
 }
 
 dropzone.addEventListener("dragover", (e) => { e.preventDefault(); dropzone.classList.add("drag"); });
@@ -287,45 +411,173 @@ fileInput.addEventListener("change", () => {
 });
 fileRemove.addEventListener("click", (e) => { e.preventDefault(); clearFile(); });
 
-function showResult(ok, message) {
-  result.className = "result shown " + (ok ? "ok" : "err");
-  result.innerHTML = message;
+// ---------------------------------------------------------------------------
+// Real server-side progress: /MsagToPidfLoBatch/jobs submits the file and
+// returns immediately with a job id + total record count; the batch runs on
+// a background thread server-side while this page polls
+// /MsagToPidfLoBatch/jobs/{id} for the true processed/total/success/failed
+// counts, until the job leaves the "running" state.
+// ---------------------------------------------------------------------------
+
+const POLL_INTERVAL_MS = 400;
+let progressStart = 0;
+
+function startProgress(total) {
+  progressStart = Date.now();
+  progress.classList.toggle("indeterminate", !total);
+  progressFill.style.width = "0%";
+  progressDetail.textContent = total
+    ? `Converting 0 / ${total.toLocaleString()} records…`
+    : "Converting…";
+  progressElapsed.textContent = "0s elapsed";
+}
+
+function updateProgress(processed, total) {
+  const elapsedSecs = (Date.now() - progressStart) / 1000;
+  progressElapsed.textContent = `${elapsedSecs.toFixed(0)}s elapsed`;
+  if (total) {
+    const pct = Math.min(100, (processed / total) * 100);
+    progressFill.style.width = `${pct.toFixed(1)}%`;
+    progressDetail.textContent = `Converting ${processed.toLocaleString()} / ${total.toLocaleString()} records…`;
+  }
+}
+
+function pollJob(jobId) {
+  return new Promise((resolve, reject) => {
+    const poll = async () => {
+      let res;
+      try {
+        res = await fetch(`/MsagToPidfLoBatch/jobs/${jobId}`);
+      } catch (e) {
+        reject(e);
+        return;
+      }
+      if (!res.ok) {
+        reject(new Error(`status check failed (HTTP ${res.status})`));
+        return;
+      }
+      const job = await res.json();
+      updateProgress(job.processed, job.total);
+      if (job.status === "running") {
+        setTimeout(poll, POLL_INTERVAL_MS);
+      } else {
+        resolve(job);
+      }
+    };
+    poll();
+  });
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[c]));
+}
+
+function renderResult(job) {
+  const cls = job.status === "done" ? "ok" : job.status === "cancelled" ? "warn" : "err";
+  result.className = "result " + cls;
+
+  let heading;
+  if (job.status === "done") {
+    heading = "Batch conversion complete.";
+  } else if (job.status === "cancelled") {
+    heading = `Batch conversion cancelled after ${job.processed.toLocaleString()} of ${job.total.toLocaleString()} records.`;
+  } else {
+    heading = `Batch conversion failed: ${escapeHtml(job.error || "unknown error")}`;
+  }
+
+  const showStats = job.status === "done" || job.status === "cancelled";
+  const stats = showStats
+    ? `<div class="result-stats">
+        <div class="stat-box"><span class="value">${job.processed.toLocaleString()}</span><span class="label">Processed</span></div>
+        <div class="stat-box"><span class="value" style="color:var(--status-good)">${job.success.toLocaleString()}</span><span class="label">Success</span></div>
+        <div class="stat-box"><span class="value" style="color:var(--status-critical)">${job.failed.toLocaleString()}</span><span class="label">Failed</span></div>
+      </div>`
+    : "";
+
+  result.innerHTML = stats + `<div>${heading}</div>`;
+
+  if (job.status === "done") {
+    downloadLink.href = `/MsagToPidfLoBatch/jobs/${job.jobId}/download`;
+    downloadLink.classList.remove("hidden");
+  } else {
+    downloadLink.classList.add("hidden");
+  }
+}
+
+function resetConvertButton() {
+  convertBtn.disabled = !selectedFile;
+  convertBtn.textContent = "Convert";
 }
 
 convertBtn.addEventListener("click", async () => {
   if (!selectedFile) return;
   convertBtn.disabled = true;
-  spinner.classList.add("shown");
-  statusText.textContent = "Processing batch…";
-  result.classList.remove("shown");
+  convertBtn.textContent = "Uploading…";
+  hideFileError();
 
   const form = new FormData();
   form.append("file", selectedFile);
 
+  let job;
   try {
-    const res = await fetch("/MsagToPidfLoBatch", { method: "POST", body: form });
-    if (!res.ok) {
-      let detail = res.statusText;
-      try { detail = (await res.json()).detail || detail; } catch (e) {}
-      showResult(false, `Batch conversion failed (HTTP ${res.status}): ${detail}`);
+    const submitRes = await fetch("/MsagToPidfLoBatch/jobs", { method: "POST", body: form });
+    if (!submitRes.ok) {
+      let detail = submitRes.statusText;
+      try { detail = (await submitRes.json()).detail || detail; } catch (e) {}
+      showFileError(`Could not start batch job (HTTP ${submitRes.status}): ${detail}`);
+      resetConvertButton();
       return;
     }
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "mcs_batch_results.zip";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    showResult(true, `Done — <a href="${url}" download="mcs_batch_results.zip">mcs_batch_results.zip</a> downloaded.`);
+    job = await submitRes.json();
   } catch (e) {
-    showResult(false, `Request failed: ${e.message}`);
-  } finally {
-    spinner.classList.remove("shown");
-    statusText.textContent = "";
-    convertBtn.disabled = false;
+    showFileError(`Request failed: ${e.message}`);
+    resetConvertButton();
+    return;
   }
+
+  currentJobId = job.jobId;
+  cancelBtn.disabled = false;
+  cancelBtn.textContent = "Cancel";
+  spinner.classList.add("shown");
+  statusText.textContent = `Processing batch — ${selectedFile.name}`;
+  startProgress(job.total);
+  showSection("processing");
+
+  let finalJob;
+  try {
+    finalJob = await pollJob(job.jobId);
+  } catch (e) {
+    finalJob = {
+      jobId: job.jobId, status: "error", error: e.message,
+      processed: 0, total: job.total, success: 0, failed: 0,
+    };
+  }
+
+  spinner.classList.remove("shown");
+  statusText.textContent = "";
+  currentJobId = null;
+  resetConvertButton();
+  renderResult(finalJob);
+  showSection("result");
+});
+
+cancelBtn.addEventListener("click", async () => {
+  if (!currentJobId) return;
+  cancelBtn.disabled = true;
+  cancelBtn.textContent = "Cancelling…";
+  try {
+    await fetch(`/MsagToPidfLoBatch/jobs/${currentJobId}/cancel`, { method: "POST" });
+  } catch (e) {
+    // The poll loop still resolves the job eventually even if this request
+    // itself failed on the network — nothing else to do here.
+  }
+});
+
+resetBtn.addEventListener("click", () => {
+  clearFile();
+  showSection("upload");
 });
 
 async function checkHealth() {

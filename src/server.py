@@ -30,9 +30,11 @@ from typing import Optional
 from dotenv import load_dotenv
 load_dotenv()
 
+import io
+
 import pandas as pd
-from fastapi import FastAPI, File, Request, Response, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import FastAPI, File, HTTPException, Request, Response, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import ValidationError
 from starlette.middleware.base import BaseHTTPMiddleware
 
@@ -43,6 +45,7 @@ from src.app import lifecycle
 from src.core_components import build_core_components
 from src.conversion import gate0, gate1, gate2, pidflo
 from src.batch import process_batch
+from src.batch_jobs import cancel_job, get_job, submit_job
 from src.conversion.models import (
     Gate0Error,
     Gate1NotFoundError,
@@ -395,3 +398,60 @@ async def validate(request: Request) -> Response:
 @app.post("/MsagToPidfLoBatch")
 async def batch(file: UploadFile = File(...)):
     return await process_batch(file, handle_msag_to_pidf_lo)
+
+
+# ---------------------------------------------------------------------------
+# Batch job endpoints — non-standard, used only by src/web/index.html so the
+# browser can poll real per-record progress. POST /MsagToPidfLoBatch above
+# remains the one-shot synchronous endpoint for scripted callers.
+# ---------------------------------------------------------------------------
+
+@app.post("/MsagToPidfLoBatch/jobs")
+async def batch_job_submit(file: UploadFile = File(...)):
+    try:
+        job = await submit_job(file, handle_msag_to_pidf_lo)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"jobId": job.id, "total": job.total, "status": job.status}
+
+
+@app.get("/MsagToPidfLoBatch/jobs/{job_id}")
+async def batch_job_status(job_id: str):
+    job = get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Unknown job id")
+    return {
+        "jobId": job.id,
+        "status": job.status,
+        "processed": job.processed,
+        "total": job.total,
+        "success": job.success,
+        "failed": job.failed,
+        "error": job.error,
+    }
+
+
+@app.post("/MsagToPidfLoBatch/jobs/{job_id}/cancel")
+async def batch_job_cancel(job_id: str):
+    job = cancel_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Unknown job id")
+    return {"jobId": job.id, "status": job.status}
+
+
+@app.get("/MsagToPidfLoBatch/jobs/{job_id}/download")
+async def batch_job_download(job_id: str):
+    job = get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Unknown job id")
+    if job.status == "running":
+        raise HTTPException(status_code=409, detail="Job is still running")
+    if job.status == "cancelled":
+        raise HTTPException(status_code=409, detail="Job was cancelled — no result to download")
+    if job.status == "error":
+        raise HTTPException(status_code=500, detail=job.error or "Batch job failed")
+    return StreamingResponse(
+        io.BytesIO(job.result),
+        media_type="application/zip",
+        headers={"Content-Disposition": "attachment; filename=mcs_batch_results.zip"},
+    )
