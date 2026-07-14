@@ -32,7 +32,7 @@ load_dotenv()
 
 import pandas as pd
 from fastapi import FastAPI, File, Request, Response, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import ValidationError
 from starlette.middleware.base import BaseHTTPMiddleware
 
@@ -323,6 +323,14 @@ class MetricsMiddleware(BaseHTTPMiddleware):
 
 app.add_middleware(MetricsMiddleware)
 app.mount("/metrics", metrics.metrics_app())
+
+
+_WEB_DIR = os.path.join(os.path.dirname(__file__), "web")
+
+
+@app.get("/", include_in_schema=False)
+async def index():
+    return FileResponse(os.path.join(_WEB_DIR, "index.html"))
 
 
 @app.get("/health")

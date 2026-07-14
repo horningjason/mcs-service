@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MCS — MSAG Conversion Service</title>
+<style>
+  :root {
+    --surface-1:      #fcfcfb;
+    --page:           #f9f9f7;
+    --text-primary:   #0b0b0b;
+    --text-secondary: #52514e;
+    --text-muted:     #898781;
+    --gridline:       #e1e0d9;
+    --border:         rgba(11,11,11,0.10);
+
+    --accent:         #2a78d6;
+    --accent-hover:   #1d63b8;
+
+    --status-good:     #0ca30c;
+    --status-warning:  #fab219;
+    --status-critical: #d03b3b;
+
+    --status-good-bg:     rgba(12,163,12,0.12);
+    --status-warning-bg:  rgba(250,178,25,0.14);
+    --status-critical-bg: rgba(208,59,59,0.14);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --surface-1:      #1a1a19;
+      --page:           #0d0d0d;
+      --text-primary:   #ffffff;
+      --text-secondary: #c3c2b7;
+      --text-muted:     #898781;
+      --gridline:       #2c2c2a;
+      --border:         rgba(255,255,255,0.10);
+
+      --accent:         #3987e5;
+      --accent-hover:   #4f97ea;
+    }
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    background: var(--page);
+    color: var(--text-primary);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 14px;
+  }
+  header {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    padding: 14px 20px;
+    background: var(--surface-1);
+    border-bottom: 1px solid var(--border);
+  }
+  header h1 {
+    font-size: 16px;
+    margin: 0;
+    font-weight: 600;
+  }
+  header .sub {
+    color: var(--text-secondary);
+    font-size: 12px;
+  }
+  .spacer { flex: 1; }
+  .health-chip {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+  .health-chip .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); }
+  .health-chip .dot.live { background: var(--status-good); }
+  .health-chip .dot.down { background: var(--status-critical); }
+
+  main {
+    flex: 1;
+    display: flex;
+    justify-content: center;
+    padding: 40px 20px;
+  }
+  .card {
+    width: 100%;
+    max-width: 560px;
+    background: var(--surface-1);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  .card h2 {
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+    color: var(--text-secondary);
+    padding: 12px 20px;
+    margin: 0;
+    border-bottom: 1px solid var(--gridline);
+  }
+  .card-body { padding: 20px; }
+
+  .dropzone {
+    border: 2px dashed var(--border);
+    border-radius: 8px;
+    padding: 36px 20px;
+    text-align: center;
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition: border-color .15s, background .15s;
+  }
+  .dropzone.drag {
+    border-color: var(--accent);
+    background: rgba(42,120,214,0.06);
+    color: var(--text-primary);
+  }
+  .dropzone .icon { font-size: 28px; margin-bottom: 8px; }
+  .dropzone .hint { font-size: 11px; color: var(--text-muted); margin-top: 6px; }
+  .dropzone input[type=file] { display: none; }
+
+  .file-row {
+    display: none;
+    align-items: center;
+    gap: 10px;
+    margin-top: 14px;
+    padding: 10px 12px;
+    border: 1px solid var(--gridline);
+    border-radius: 6px;
+    font-size: 12px;
+  }
+  .file-row.shown { display: flex; }
+  .file-row .name { flex: 1; word-break: break-all; }
+  .file-row .remove {
+    cursor: pointer;
+    color: var(--text-muted);
+    border: none;
+    background: none;
+    font-size: 14px;
+    line-height: 1;
+  }
+  .file-row .remove:hover { color: var(--status-critical); }
+
+  .actions { display: flex; align-items: center; gap: 12px; margin-top: 16px; }
+  .btn {
+    padding: 8px 18px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: var(--accent);
+    color: #fff;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .btn:hover { background: var(--accent-hover); }
+  .btn:disabled { background: var(--text-muted); cursor: not-allowed; }
+
+  .spinner {
+    display: none;
+    width: 14px; height: 14px;
+    border: 2px solid var(--border);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.7s linear infinite;
+  }
+  .spinner.shown { display: inline-block; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .status-text { font-size: 12px; color: var(--text-secondary); }
+
+  .result {
+    display: none;
+    margin-top: 18px;
+    padding: 12px 14px;
+    border-radius: 6px;
+    font-size: 12px;
+  }
+  .result.shown { display: block; }
+  .result.ok {
+    background: var(--status-good-bg);
+    border: 1px solid var(--status-good);
+    color: var(--text-primary);
+  }
+  .result.err {
+    background: var(--status-critical-bg);
+    border: 1px solid var(--status-critical);
+    color: var(--text-primary);
+  }
+  .result a {
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  footer {
+    padding: 14px 20px;
+    text-align: center;
+    color: var(--text-muted);
+    font-size: 11px;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>MCS</h1>
+  <span class="sub">MSAG Conversion Service — Batch Upload</span>
+  <div class="spacer"></div>
+  <div class="health-chip"><span class="dot" id="health-dot"></span><span id="health-label">checking…</span></div>
+</header>
+
+<main>
+  <div class="card">
+    <h2>Convert a SOI file</h2>
+    <div class="card-body">
+      <label class="dropzone" id="dropzone" for="file-input">
+        <div class="icon">&#8681;</div>
+        <div>Drop a <code>.dat</code> file here, or click to browse</div>
+        <div class="hint">STA-015 v2.1 fixed-width ALI / SOI file</div>
+        <input type="file" id="file-input" accept=".dat">
+      </label>
+
+      <div class="file-row" id="file-row">
+        <span class="name" id="file-name"></span>
+        <button class="remove" id="file-remove" title="Remove">&#10005;</button>
+      </div>
+
+      <div class="actions">
+        <button class="btn" id="convert-btn" disabled>Convert</button>
+        <span class="spinner" id="spinner"></span>
+        <span class="status-text" id="status-text"></span>
+      </div>
+
+      <div class="result" id="result"></div>
+    </div>
+  </div>
+</main>
+
+<footer>NENA-STA-010.3f-2021 &sect;4.4 — MsagToPidfLoBatch is a non-standard batch extension</footer>
+
+<script>
+const dropzone   = document.getElementById("dropzone");
+const fileInput  = document.getElementById("file-input");
+const fileRow    = document.getElementById("file-row");
+const fileName   = document.getElementById("file-name");
+const fileRemove = document.getElementById("file-remove");
+const convertBtn = document.getElementById("convert-btn");
+const spinner    = document.getElementById("spinner");
+const statusText = document.getElementById("status-text");
+const result     = document.getElementById("result");
+
+let selectedFile = null;
+
+function setFile(file) {
+  if (!file) return;
+  if (!file.name.toLowerCase().endsWith(".dat")) {
+    showResult(false, `"${file.name}" is not a .dat file.`);
+    return;
+  }
+  selectedFile = file;
+  fileName.textContent = file.name;
+  fileRow.classList.add("shown");
+  convertBtn.disabled = false;
+  result.classList.remove("shown");
+}
+
+function clearFile() {
+  selectedFile = null;
+  fileInput.value = "";
+  fileRow.classList.remove("shown");
+  convertBtn.disabled = true;
+}
+
+dropzone.addEventListener("dragover", (e) => { e.preventDefault(); dropzone.classList.add("drag"); });
+dropzone.addEventListener("dragleave", () => dropzone.classList.remove("drag"));
+dropzone.addEventListener("drop", (e) => {
+  e.preventDefault();
+  dropzone.classList.remove("drag");
+  if (e.dataTransfer.files.length) setFile(e.dataTransfer.files[0]);
+});
+fileInput.addEventListener("change", () => {
+  if (fileInput.files.length) setFile(fileInput.files[0]);
+});
+fileRemove.addEventListener("click", (e) => { e.preventDefault(); clearFile(); });
+
+function showResult(ok, message) {
+  result.className = "result shown " + (ok ? "ok" : "err");
+  result.innerHTML = message;
+}
+
+convertBtn.addEventListener("click", async () => {
+  if (!selectedFile) return;
+  convertBtn.disabled = true;
+  spinner.classList.add("shown");
+  statusText.textContent = "Processing batch…";
+  result.classList.remove("shown");
+
+  const form = new FormData();
+  form.append("file", selectedFile);
+
+  try {
+    const res = await fetch("/MsagToPidfLoBatch", { method: "POST", body: form });
+    if (!res.ok) {
+      let detail = res.statusText;
+      try { detail = (await res.json()).detail || detail; } catch (e) {}
+      showResult(false, `Batch conversion failed (HTTP ${res.status}): ${detail}`);
+      return;
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "mcs_batch_results.zip";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    showResult(true, `Done — <a href="${url}" download="mcs_batch_results.zip">mcs_batch_results.zip</a> downloaded.`);
+  } catch (e) {
+    showResult(false, `Request failed: ${e.message}`);
+  } finally {
+    spinner.classList.remove("shown");
+    statusText.textContent = "";
+    convertBtn.disabled = false;
+  }
+});
+
+async function checkHealth() {
+  const dot = document.getElementById("health-dot");
+  const label = document.getElementById("health-label");
+  try {
+    const res = await fetch("/health");
+    const body = await res.json();
+    dot.className = "dot live";
+    label.textContent = `${body.rcl_records.toLocaleString()} RCL records loaded`;
+  } catch (e) {
+    dot.className = "dot down";
+    label.textContent = "service unreachable";
+  }
+}
+checkHealth();
+</script>
+</body>
+</html>
