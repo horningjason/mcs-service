@@ -1,23 +1,74 @@
-"""GeoPackage resolution, loading, and JSON-cache management for the RCL layer.
+"""GeoPackage resolution, loading, caching, and hot-reload for the RCL layer.
 
-Extracted from server.py to mirror lvf-service's src/gis/provisioning.py
-pattern. Only the RCL layer is loaded — the MCS does not consult SSAP (§3.1).
+Backed by i3_fe_core.gis.DatasetCache — McsDatasetSpec below is the seam that
+plugs MCS's GeoPackage into that shared cache/reload engine, exactly as LVF's
+LvfDatasetSpec and the GCS's GcsDatasetSpec do.
+
+Only the RCL layer is loaded — the MCS does not consult SSAP (§3.1). That is
+unchanged by the DatasetCache port, which is about the caching and reload
+mechanism, not about which layers are read.
+
+SCOPE OF THIS MODULE
+
+This module owns resolution, loading, caching and reload state. Reload
+success/failure NOTIFICATION is the caller's job via the on_success/on_failure
+callbacks passed to watch() — the same split both siblings use. This module
+therefore has no dependency on state notifiers or metrics; before the port it
+set ElementState inline, which duplicated (and raced) the decision
+src/app/lifecycle.py was already making.
+
+DATA REPRESENTATION
+
+Unlike both siblings, which hold list[RCLRecord] built by their own
+src/gis/records.py, MCS holds a pandas DataFrame in runtime_state.rcl: Gate 2
+filters it with vectorised pandas operations, and runtime_state.rcl_by_state
+partitions it. The spec below therefore adapts the DataFrame into the cache
+seam rather than converting to record objects — the representation is
+deliberately unchanged.
+
+CACHE FILE NAMING
+
+DatasetCache derives its own cache path as
+``splitext(source_path)[0] + f".{cache_key}.cache.json"``, so the cache file is
+``<gpkg>.mcs.cache.json`` — NOT the ``<gpkg>.cache.json`` this module wrote
+before the port. Any pre-port cache file is orphaned and can be deleted.
+.gitignore's ``*.cache.json`` / ``*.cache.json.tmp`` patterns still match both.
+
+JSON-ABILITY IS THIS MODULE'S RESPONSIBILITY
+
+DatasetCache._write_cache calls ``json.dump(data, f)`` with no ``default=``
+handler and catches only OSError. Before the port this module passed its own
+``default=`` coercion, so non-JSON-able values were silently stringified. They
+are not any more: a pd.Timestamp reaching core raises TypeError straight out of
+DatasetCache.load(). The RoadCenterLine layer has three datetime columns
+(DateUpdate, Effective, Expire), so serialize() below coerces them explicitly.
+That also fixes a pre-port bug: the old ``default=`` handler called
+``.isoformat()`` on pd.NaT — which is a datetime subclass — and cached null
+dates as the literal string "NaT" rather than null.
 """
 
 from __future__ import annotations
 
 import datetime
 import glob
-import json
 import logging
 import os
+from typing import Callable, Optional
 
 import geopandas as gpd
 import pandas as pd
 
+from i3_fe_core.gis import DatasetCache
+
 from src import runtime_state
 
 log = logging.getLogger(__name__)
+
+# Columns coerced to numeric for Gate 2's house-number range comparison.
+_NUMERIC_COLS = ("FromAddr_L", "ToAddr_L", "FromAddr_R", "ToAddr_R")
+
+_gis_last_loaded: Optional[datetime.datetime] = None
+_cache: Optional[DatasetCache] = None
 
 
 def _clean(val) -> str | None:
@@ -30,6 +81,10 @@ def _clean(val) -> str | None:
     return s if s else None
 
 
+def _poll_interval_seconds() -> int:
+    return int(os.environ.get("MCS_GPKG_POLL_INTERVAL_SECONDS", "60"))
+
+
 def resolve_gpkg_path(path: str) -> str | None:
     """
     Resolve MCS_GPKG_PATH to an actual .gpkg file.
@@ -38,6 +93,10 @@ def resolve_gpkg_path(path: str) -> str | None:
     extension — no specific file name is required. Returns None (and logs
     an error) if the directory contains zero or multiple .gpkg files.
     If path is not a directory, it is returned unchanged (direct file path).
+
+    Callers must resolve BEFORE building McsDatasetSpec: DatasetCache derives
+    its cache filename from spec.source_path and stats that same path in
+    watch(), so it has to be the concrete .gpkg file, never the directory.
     """
     if not os.path.isdir(path):
         return path
@@ -77,132 +136,158 @@ def build_rcl_by_state() -> None:
     }
 
 
-def load(gpkg_path: str) -> None:
-    """
-    Load the RoadCenterLine layer from the GeoPackage into runtime_state.rcl.
-    gpkg_path may be a direct .gpkg file path, or a directory containing
-    exactly one .gpkg file (auto-discovered by extension).
-    Checks for a JSON cache alongside the resolved GPKG (same name,
-    .cache.json extension); on a cache hit, loads from JSON instead of
-    re-reading the GPKG. The cache is invalidated when the GPKG mtime changes.
-    Writes are atomic (temp file + os.replace) so concurrent workers never
-    observe a half-written cache.
-
-    Only the RCL layer is loaded — the MCS does not consult SSAP (§3.1).
-
-    Sets ElementState via runtime_state.element_notifier on load success/failure
-    (a no-op if the notifier has not been built yet, e.g. under bare
-    programmatic use without core_components.build_core_components()).
-    """
-    resolved_path = resolve_gpkg_path(gpkg_path)
-    if resolved_path is None:
-        return
-    gpkg_path = resolved_path
-
-    cache_path = os.path.splitext(gpkg_path)[0] + ".cache.json"
-    try:
-        gpkg_mtime = os.path.getmtime(gpkg_path)
-    except OSError as exc:
-        log.error("Cannot stat GPKG at %s: %s", gpkg_path, exc)
-        return
-
-    if os.path.exists(cache_path):
-        try:
-            with open(cache_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if data.get("gpkg_mtime") == gpkg_mtime:
-                log.info("Cache hit — loading RCL from JSON cache: %s", cache_path)
-                runtime_state.rcl = pd.DataFrame(data["rcl"])
-                build_rcl_by_state()
-                # Re-apply numeric coercion — JSON stores numbers but coerce
-                # to be safe against any string bleed from older caches.
-                for col in ("FromAddr_L", "ToAddr_L", "FromAddr_R", "ToAddr_R"):
-                    if col in runtime_state.rcl.columns:
-                        runtime_state.rcl[col] = pd.to_numeric(
-                            runtime_state.rcl[col], errors="coerce"
-                        )
-                log.info(
-                    "Loaded %d RCL records from JSON cache", len(runtime_state.rcl)
-                )
-                return
-            else:
-                log.info(
-                    "Cache miss — GPKG mtime changed, rebuilding: %s", cache_path
-                )
-        except Exception as exc:
-            log.warning(
-                "JSON cache load failed (%s) — falling back to GPKG and rebuilding",
-                exc,
-            )
-    else:
-        log.info(
-            "Cache miss — no JSON cache found, building for the first time: %s",
-            cache_path,
-        )
-
-    log.info("Loading RoadCenterLine from %s …", gpkg_path)
-    try:
-        gdf = gpd.read_file(
-            gpkg_path, layer=runtime_state.rcl_layer, engine="pyogrio"
-        )
-    except Exception as exc:
-        log.error("Could not load RCL layer '%s': %s", runtime_state.rcl_layer, exc)
-        if runtime_state.element_notifier is not None:
-            from i3_fe_core.state.element_state import ElementState
-            runtime_state.element_notifier.set_state(
-                ElementState.SERVICE_DISRUPTION, "GIS data load failed"
-            )
-        return
-
-    df = pd.DataFrame(gdf.drop(columns=["geometry"]))
-
-    # Normalise string columns — includes both numpy object and Arrow-backed types.
-    _numeric_cols = {"FromAddr_L", "ToAddr_L", "FromAddr_R", "ToAddr_R"}
-    for col in df.columns:
-        if col in _numeric_cols:
-            continue
-        dtype_str = str(df[col].dtype)
-        if any(t in dtype_str for t in ("object", "string", "str", "large_string")):
-            df[col] = df[col].apply(_clean)
-        elif any(t in dtype_str for t in ("int", "float", "date")):
-            pass
-        else:
-            try:
-                df[col] = df[col].apply(_clean)
-            except Exception:
-                pass
-
-    for col in _numeric_cols:
+def _coerce_numeric_columns(df: pd.DataFrame) -> None:
+    """In-place numeric coercion of the house-number range columns."""
+    for col in _NUMERIC_COLS:
         if col in df.columns:
             df[col] = pd.to_numeric(df[col], errors="coerce")
 
-    runtime_state.rcl = df.reset_index(drop=True)
-    build_rcl_by_state()
-    log.info("RoadCenterLine loaded: %d records", len(runtime_state.rcl))
 
-    if runtime_state.element_notifier is not None:
-        from i3_fe_core.state.element_state import ElementState
-        runtime_state.element_notifier.set_state(ElementState.NORMAL, "GIS data loaded")
+class McsDatasetSpec:
+    """DatasetSpec adapter: plugs the MCS GeoPackage's RoadCenterLine layer
+    into i3_fe_core.gis.DatasetCache.
 
-    # Atomic write — temp file + os.replace so concurrent workers never
-    # observe a half-written cache.
-    tmp_cache = cache_path + ".tmp"
-    try:
-        records = runtime_state.rcl.where(
-            runtime_state.rcl.notna(), other=None
-        ).to_dict(orient="records")
-        with open(tmp_cache, "w", encoding="utf-8") as f:
-            json.dump(
-                {"gpkg_mtime": gpkg_mtime, "rcl": records},
-                f,
-                default=lambda o: o.isoformat() if isinstance(o, datetime.datetime) else str(o),
-            )
-        os.replace(tmp_cache, cache_path)
-        log.info("RCL data cached to JSON: %s", cache_path)
-    except Exception as exc:
-        log.warning("Could not write JSON cache: %s", exc)
-        try:
-            if os.path.exists(tmp_cache):
-                os.remove(tmp_cache)
-        except OSError:
-            pass
+    Structural Protocol (i3_fe_core.gis.dataset.DatasetSpec) — there is no base
+    class to inherit; supplying the members is what makes this a spec.
+    """
+
+    def __init__(self, gpkg_path: str) -> None:
+        self._gpkg_path = gpkg_path
+
+    @property
+    def source_path(self) -> str:
+        return self._gpkg_path
+
+    @property
+    def cache_key(self) -> str:
+        return "mcs"
+
+    def populate_from_source(self, now: datetime.datetime) -> None:
+        """Read the RoadCenterLine layer and normalise its columns.
+
+        Builds into a local frame and publishes to runtime_state only once the
+        read and normalisation have both succeeded, so a failed hot reload
+        leaves the previously-loaded dataset serving rather than emptying it.
+        Exceptions propagate: DatasetCache.watch() turns them into on_failure,
+        and the startup path in src/app/lifecycle.py catches them there.
+        """
+        global _gis_last_loaded
+
+        log.info("Loading RoadCenterLine from %s …", self._gpkg_path)
+        gdf = gpd.read_file(
+            self._gpkg_path, layer=runtime_state.rcl_layer, engine="pyogrio"
+        )
+
+        df = pd.DataFrame(gdf.drop(columns=["geometry"]))
+
+        # Normalise string columns — includes both numpy object and Arrow-backed
+        # types (pyogrio yields Arrow-backed string dtypes under pandas 3.x, so
+        # select_dtypes(include="object") would miss them).
+        for col in df.columns:
+            if col in _NUMERIC_COLS:
+                continue
+            dtype_str = str(df[col].dtype)
+            if any(t in dtype_str for t in ("object", "string", "str", "large_string")):
+                df[col] = df[col].apply(_clean)
+            elif any(t in dtype_str for t in ("int", "float", "date")):
+                pass
+            else:
+                try:
+                    df[col] = df[col].apply(_clean)
+                except Exception:
+                    pass
+
+        _coerce_numeric_columns(df)
+
+        runtime_state.rcl = df.reset_index(drop=True)
+        build_rcl_by_state()
+        _gis_last_loaded = now
+        log.info("RoadCenterLine loaded: %d records", len(runtime_state.rcl))
+
+    def populate_from_cache(self, payload: dict, now: datetime.datetime) -> None:
+        global _gis_last_loaded
+
+        runtime_state.rcl = pd.DataFrame(payload["rcl"])
+        # Re-apply numeric coercion: JSON stores numbers, but coerce to stay
+        # safe against string bleed from a hand-edited or older cache.
+        _coerce_numeric_columns(runtime_state.rcl)
+        build_rcl_by_state()
+        _gis_last_loaded = now
+        log.info("Loaded %d RCL records from cache", len(runtime_state.rcl))
+
+    def serialize(self) -> dict:
+        """Return a strictly JSON-able payload of runtime_state.rcl.
+
+        Strictness matters: core's _write_cache has no ``default=`` fallback and
+        catches only OSError, so anything it cannot serialise raises TypeError
+        out of DatasetCache.load(). Datetime columns become ISO-8601 strings
+        (NaT -> None) and every remaining null becomes None.
+        """
+        df = runtime_state.rcl
+        if df.empty:
+            return {"rcl": []}
+
+        out = df.copy()
+        for col in out.columns:
+            if "datetime" in str(out[col].dtype):
+                out[col] = out[col].apply(
+                    lambda v: None if pd.isna(v) else v.isoformat()
+                )
+
+        # astype(object) first so None survives — .where() on a float column
+        # coerces None straight back to NaN, which is not valid JSON.
+        out = out.astype(object).where(out.notna(), other=None)
+        return {"rcl": out.to_dict(orient="records")}
+
+
+def load(gpkg_path: str, now: datetime.datetime) -> None:
+    """
+    Load the RoadCenterLine layer into runtime_state.rcl — from the JSON cache
+    when the GeoPackage mtime is unchanged, otherwise from the GeoPackage.
+
+    gpkg_path may be a direct .gpkg file path, or a directory containing
+    exactly one .gpkg file (auto-discovered by extension). A directory holding
+    zero or multiple .gpkg files is logged and returns without loading, leaving
+    runtime_state.rcl empty — the caller decides what that means for
+    ElementState.
+
+    Raises whatever the underlying read raises (missing file, unreadable
+    GeoPackage, absent layer). src/app/lifecycle.py catches those and degrades
+    to ServiceDisruption rather than aborting startup.
+    """
+    global _cache
+
+    resolved_path = resolve_gpkg_path(gpkg_path)
+    if resolved_path is None:
+        return
+
+    _cache = DatasetCache(
+        McsDatasetSpec(resolved_path),
+        poll_interval_seconds=_poll_interval_seconds(),
+    )
+    _cache.load(now)
+
+
+def watch(
+    get_now: Callable[[], datetime.datetime],
+    on_success: Callable[[], None],
+    on_failure: Callable[[Exception], None],
+) -> None:
+    """Blocking loop (run in a daemon thread): poll the GeoPackage mtime and
+    hot-reload on change via the DatasetCache built by load(). No-op if load()
+    has not been called or resolved to a file."""
+    if _cache is not None:
+        _cache.watch(get_now, on_success, on_failure)
+
+
+def is_reloading() -> bool:
+    """True while a hot reload is in flight."""
+    return _cache.is_reloading if _cache is not None else False
+
+
+def rcl_count() -> int:
+    return len(runtime_state.rcl)
+
+
+def last_loaded() -> Optional[datetime.datetime]:
+    return _gis_last_loaded

@@ -72,10 +72,18 @@ Place the GeoPackage in the `data/` directory and set `MCS_GPKG_PATH=data` in `.
 service auto-discovers any `.gpkg` file in the specified directory). If the directory contains
 zero or multiple `.gpkg` files, an error is logged and GIS data is not loaded.
 
-On first startup, a sibling `<file>.cache.json` is written next to the resolved GeoPackage file
-and reused on subsequent startups as long as it is newer than the GeoPackage's modification time.
-This cache dramatically reduces startup time for large datasets. Delete the cache file to force a
-rebuild from the GeoPackage.
+On first startup, a sibling `<file>.mcs.cache.json` is written next to the resolved GeoPackage
+file and reused on subsequent startups as long as it is newer than the GeoPackage's modification
+time. This cache dramatically reduces startup time for large datasets. Delete the cache file to
+force a rebuild from the GeoPackage.
+
+The service also watches the GeoPackage and hot-reloads it without a restart when the file
+changes, polling every `MCS_GPKG_POLL_INTERVAL_SECONDS` (default 60; set `0` to disable). If a
+reload fails, the previously loaded data keeps serving and the element state reports the
+disruption.
+
+If the GeoPackage is missing, ambiguous, or unreadable, the service still starts — with empty
+GIS data, `rcl_records` at `0`, and every query returning `468`. It does not exit.
 
 ---
 
@@ -86,6 +94,22 @@ The MCS runs as a single process on Linux, macOS, and Windows:
 ```powershell
 python .\main.py
 ```
+
+A gunicorn launch path also exists, for process supervision and the container
+image's entrypoint (Linux/Docker only — gunicorn requires `fcntl`/`os.fork`):
+
+```bash
+python prewarm.py && gunicorn -c gunicorn.conf.py src.server:app
+```
+
+This is **still single-process**: `gunicorn.conf.py` hardcodes `workers = 1` and
+refuses to start above it, because neither the SIP notifier nor the GIS reload
+watcher has a leader gate yet. See that file's module docstring for the failure
+mode that guard prevents.
+
+Both paths terminate TLS in-process — see [Transport Security](#transport-security)
+for what that means for §5.4 enforcement, and for what changes if you front MCS
+with a TLS-terminating proxy.
 
 ---
 
@@ -98,6 +122,7 @@ Copy `.env.example` to `.env` and configure:
 | **GIS Data** | | | |
 | `MCS_GPKG_PATH` | Yes | — | Path to the GeoPackage file, or a directory containing exactly one `.gpkg` file (auto-discovered). Required for the service to return real matches — if unset, Gate 1 returns 468 for every query |
 | `MCS_RCL_LAYER` | No | `RoadCenterLine` | GeoPackage layer name for the RCL layer |
+| `MCS_GPKG_POLL_INTERVAL_SECONDS` | No | `60` | Seconds between GeoPackage modification-time checks for hot reload. Set `0` to disable the watcher entirely |
 | **Server Identity** | | | |
 | `MCS_SERVER_URI` | No | `mcs.example.com` | Server URI reported in log events, the PIDF-LO `entity` attribute, the ElementState `elementId`, and the SIP notifier's From/Via headers |
 | `MCS_AGENCY_ID` | No | — | DNS-style agency identifier (e.g. `nd911.nd.gov`). Populates `agencyId` in `MsagConversionLogEvent` per NENA-STA-010.3.1 §4.12.3.1. A WARNING is logged at startup if unset — the service operates normally but log events are non-conformant |
@@ -111,10 +136,86 @@ Copy `.env.example` to `.env` and configure:
 | `MCS_SIP_PORT` | No | `5060` | SIP port for SUBSCRIBE/NOTIFY. Set to `0` to disable |
 | `MCS_SIP_ALLOWED_SUBSCRIBERS` | No | — | Comma-separated SIP URIs permitted to subscribe. When unset, all SUBSCRIBE requests are accepted |
 | **TLS** | | | |
-| `MCS_TLS_MODE` | No | `disabled` | Transport mode: `disabled` (HTTP only), `tls` (HTTPS with server certificate), or `mtls` (HTTPS with mutual TLS) |
+| `MCS_TLS_MODE` | No | `disabled` | Transport mode: `disabled` (HTTP only), `tls` (HTTPS with server certificate only), or `mtls` (mutual TLS — genuinely enforced `CERT_REQUIRED` when MCS terminates TLS itself; see [Transport Security](#transport-security)) |
 | `MCS_TLS_CERT_FILE` | No | — | Path to the server certificate PEM file. Required when `MCS_TLS_MODE` is `tls` or `mtls` |
 | `MCS_TLS_KEY_FILE` | No | — | Path to the server private key PEM file. Required when `MCS_TLS_MODE` is `tls` or `mtls` |
 | `MCS_TLS_CA_FILE` | No | — | Path to the CA certificate bundle PEM file. Required when `MCS_TLS_MODE` is `mtls` |
+| `MCS_GUNICORN_CERT_OPTIONAL_FALLBACK` | No | `false` | Break-glass fallback for the gunicorn deployment path only — reverts to `CERT_OPTIONAL` (no client-cert enforcement) if you hit a reproduced problem with this repo's TLS-injection mechanism. MUST NOT be set in production; see `.env.example` |
+
+---
+
+## Transport Security
+
+### Verification status
+
+> **Enforcement has been verified only on a development toolchain. It has NOT
+> been verified on any deployment host.**
+
+`MCS_TLS_MODE=mtls` genuinely enforces `ssl.CERT_REQUIRED` — a client
+presenting no certificate, or one from an untrusted CA, is rejected — under
+both launch paths. What was actually measured, on 2026-08-23:
+
+| Path | Where it was measured | Result |
+|---|---|---|
+| `python main.py` | Windows development workstation, Python 3.14.4 | no cert rejected, untrusted cert rejected, CA-signed cert accepted |
+| `gunicorn -c gunicorn.conf.py` | Debian 13 container built from this repo's `Dockerfile` — Python 3.12.14, gunicorn 23.0.0, uvicorn 0.46.0, OpenSSL 3.5.6 | 630 no-cert / untrusted-cert attempts across 1, 3 and 4 workers — **0 accepted**; 120 valid-cert attempts — all accepted with a real HTTP 200 |
+
+Both measurements were taken on a development workstation. Nothing about a
+deployment host's OpenSSL build, Python build, or TLS configuration has been
+measured. That is not a formality: the PFS cipher floor is applied by
+`i3_fe_core.security.tls._apply_tls_constraints()` through `ctx.set_ciphers()`,
+which **catches `ssl.SSLError`, logs a warning, and continues with the
+platform's default ciphers**. On an OpenSSL build that rejects that cipher
+string, §2.8.1 PFS enforcement silently degrades to platform defaults with only
+a log line — core's own warning text says to "verify the deployed cipher suite
+meets §2.8.1 PFS requirements for this deployment."
+
+Re-run the committed suite on the deployment host before relying on any of this:
+
+```powershell
+python -m pytest tests/security -v
+```
+
+On Windows the 7 gunicorn cases **skip** (gunicorn requires `fcntl`/`os.fork`).
+A skip is not a pass — and a Windows host cannot run the gunicorn path at all,
+only `python main.py`. Full methodology:
+`tests/security/test_mtls_handshake_verification.md`.
+
+### Who enforces §5.4 — termination topology
+
+Everything above assumes **MCS terminates TLS itself**, which is true of both
+supported launch paths. Under `gunicorn`, the arbiter hands the listening
+socket to `McsUvicornWorker`, which performs the handshake in-process —
+gunicorn is a process supervisor here, **not** a TLS-terminating proxy.
+
+**If you put a TLS-terminating proxy in front of MCS** (nginx, an SBC, a load
+balancer doing TLS), none of it applies:
+
+- MCS runs with `MCS_TLS_MODE=disabled` (or `tls` for a re-encrypted hop) and
+  has **no knowledge of client certificates**. The proxy performed the
+  handshake; MCS did not see it.
+- **§5.4 is then enforced by the proxy or nowhere.** MCS enforces nothing, and
+  no `MCS_TLS_*` setting changes that.
+- **MCS's port must not be reachable except through that proxy.** The shipped
+  `docker-compose.yml` publishes `8000` on the host — add a proxy and forget to
+  unpublish it, and an unauthenticated MCS is listening. MCS will not notice or
+  complain.
+
+MCS does not wire `i3_fe_core.security.peer_auth`
+(`ProxyClientCertMiddleware` + `PeerCertVerifier`), the in-process compensating
+control for that topology, which re-verifies a proxy-forwarded client-certificate
+header against PCA trust anchors. That is deliberate: the middleware reads
+**only an HTTP header**, never the transport peer certificate, so under the
+direct-termination topology MCS actually ships there is no such header and it
+would reject every request rather than add protection. Nothing in MCS would
+consume a verified peer identity either — there is no per-caller authorization
+anywhere, and `MsagConversionLogEvent` records no caller identity.
+
+If a proxy-terminated deployment is ever adopted, that is the wiring to add. It
+needs four `TLSSettings` fields no `MCS_*` variable currently populates:
+`proxy_terminated_tls`, `client_cert_header`, `trusted_proxies`, and
+`pca_trust_anchors`. Set `trusted_proxies` — left empty, the certificate header
+is honored from **any** source and the network layer carries the whole burden.
 
 ---
 
@@ -248,7 +349,7 @@ src/                        Application source
   notifications/            ElementState SIP notifier
 data/                       GeoPackage data files and runtime cache
   state.gpkg                RCL GeoPackage (operator-supplied)
-  state.cache.json          JSON cache — rebuilt automatically when GPKG changes
+  state.mcs.cache.json      JSON cache — rebuilt automatically when GPKG changes
 main.py                     Service launcher — `python .\main.py`
 submit_batch.py             Client-side batch submission script
 tests/

@@ -146,7 +146,7 @@ def initialize(gpkg_path: str | None = None) -> None:
     """
     path = gpkg_path or os.environ.get("MCS_GPKG_PATH")
     if path:
-        gis_provisioning.load(path)
+        gis_provisioning.load(path, runtime_state.now())
     else:
         log.warning("No MCS_GPKG_PATH configured — GIS data not loaded")
 
@@ -276,12 +276,9 @@ async def _lifespan(app: FastAPI):
         ntp_client.is_healthy, ntp_client.offset,
     )
 
-    gpkg_path = os.environ.get("MCS_GPKG_PATH")
-    if gpkg_path:
-        gis_provisioning.load(gpkg_path)
-    else:
-        log.warning("MCS_GPKG_PATH not set — starting with empty GIS data")
-
+    # GIS load lives in lifecycle.lifespan_startup() — it owns both the load and
+    # what the outcome means for ElementState, rather than splitting those two
+    # halves across this module and that one.
     await lifecycle.lifespan_startup()
     yield
     await lifecycle.lifespan_shutdown()

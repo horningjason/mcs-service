@@ -1,8 +1,9 @@
 # i3 shared core (pinned to GitHub tag)
 i3-fe-core @ git+https://github.com/horningjason/i3-fe-core.git@v0.4.0
 
-fastapi>=0.136.0
-uvicorn[standard]>=0.46.0
+fastapi==0.136.1
+uvicorn[standard]==0.46.0
+gunicorn==23.0.0
 geopandas>=1.1.0
 lxml>=5.0.0
 pydantic>=2.0.0
@@ -13,3 +14,12 @@ python-multipart>=0.0.9
 httpx==0.28.1
 requests>=2.32.0
 sipmessage==0.7.1
+prometheus_client==0.25.0
+
+# Testing
+pytest==9.0.3
+# tests/security/conftest.py builds a throwaway PKI with `cryptography` for
+# the live TLS/mTLS handshake suite. Not pinned directly here — it arrives
+# transitively via i3-fe-core, which already depends on it for
+# i3_fe_core.security.tls / .peer_auth. Pin directly if that transitive
+# path ever changes.

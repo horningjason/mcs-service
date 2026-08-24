@@ -1,0 +1,47 @@
+services:
+  mcs:
+    build: .
+    ports:
+      - "8000:8000"
+    volumes:
+      # Optional: mount a local data/ folder to override the included
+      # GeoPackage or supply your own. Remove this entry to use only the
+      # baked-in data.
+      - ./data:/app/data
+      # TLS: mount your node's cert directory into /app/certs (read-only).
+      # Use the full path — Docker Compose does not reliably expand ~.
+      # - /path/to/certs/mcs:/app/certs:ro
+    env_file:
+      - .env
+    environment:
+      # Per-machine multi-worker (gunicorn + MCS_WORKERS) is not wired up yet —
+      # this repo runs single-process only today (see CLAUDE.md), so this CMD
+      # runs `python main.py` regardless of any worker count set here. Left
+      # commented out rather than set to a real value: there is also no leader
+      # gate yet for the SIP notifier or the GIS reload watcher, so setting
+      # this above 1 before that lands would start N workers all racing to
+      # bind the SIP port and reload the GIS cache independently.
+      # MCS_WORKERS: "1"
+      #
+      # TLS config — see .env.example
+      # MCS_TLS_MODE:
+      # MCS_TLS_CERT_FILE:
+      # MCS_TLS_KEY_FILE:
+      # MCS_TLS_CA_FILE:
+    restart: unless-stopped
+    healthcheck:
+      # /health only — liveness, and stays 200 while GIS data is (re)loading.
+      # Unlike gcs-service's /ready, MCS has no reload-aware readiness endpoint
+      # yet, so this cannot hold traffic off a worker mid-reload the way the
+      # GCS's healthcheck does. src/gis/provisioning.py's is_reloading() exists
+      # and could back a /ready route if that gap is worth closing later.
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/health').status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+          cpus: "1.0"

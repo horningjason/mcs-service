@@ -47,3 +47,9 @@ conversion_outcomes_total = Counter(
     "Total MsagToPidfLo outcomes, by HTTP status code (200/307/454/468).",
     ["http_status"],
 )
+
+reload_events_total = Counter(
+    "mcs_reload_events_total",
+    "GIS dataset load/reload events, by trigger and outcome.",
+    ["trigger", "outcome"],
+)
