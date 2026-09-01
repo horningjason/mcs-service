@@ -19,6 +19,7 @@ import os
 import threading
 
 from i3_fe_core.state.element_state import ElementState
+from i3_fe_core.state.service_state import ServiceState
 
 from src import runtime_state
 from src.gis import provisioning as gis_provisioning
@@ -168,10 +169,30 @@ async def lifespan_startup() -> None:
 async def lifespan_shutdown() -> None:
     """Run shutdown cleanup — called from the FastAPI lifespan context manager.
 
+    Order matters: the GoingDown announcements go out BEFORE the SIP transport
+    closes, since the NOTIFYs travel over that transport. Both use
+    immediate=True to bypass the RFC 6446 rate filter — a deferred dispatch
+    would never fire once the loop stops, and subscribers would be left to
+    infer "Unreachable" (§2.4.1 / §2.4.2) instead of being told.
+
+    MCS otherwise never moves ServiceState off Normal (aggregation is an ESInet
+    concern, deferred per §12.2); this shutdown announcement is the one
+    exception, and it reports only this node going down.
+
     The GeoPackage watcher is a daemon thread and exits on process termination;
     it needs no explicit cancellation.
     """
     global _sip_notifier
+
+    if runtime_state.element_notifier is not None:
+        runtime_state.element_notifier.set_state(
+            ElementState.GOING_DOWN, "graceful shutdown", immediate=True
+        )
+    if runtime_state.service_notifier is not None:
+        runtime_state.service_notifier.set_state(
+            ServiceState.GOING_DOWN, "graceful shutdown", immediate=True
+        )
+
     if _sip_notifier is not None:
         await _sip_notifier.stop()
         _sip_notifier = None
