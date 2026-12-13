@@ -13,7 +13,8 @@ services:
       # - /path/to/certs/mcs:/app/certs:ro
     env_file:
       - .env
-    environment:
+    # environment:   (re-enable when one of the entries below is uncommented — an
+    #                 empty mapping fails compose validation)
       # Per-machine multi-worker (gunicorn + MCS_WORKERS) is not wired up yet —
       # this repo runs single-process only today (see CLAUDE.md), so this CMD
       # runs `python main.py` regardless of any worker count set here. Left

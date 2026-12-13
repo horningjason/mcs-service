@@ -52,3 +52,10 @@ tests/regression/*.zip
 tests/converted.dat
 tests/failed.dat
 tests/summary.txt
+
+# --- Secrets, certs and large data (hardening) ---
+.env.*
+*.pem
+*.key
+*.crt
+!.env.example
