@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.14-slim
 
 # Install GDAL system libraries required by geopandas/pyogrio/shapely,
 # and git (requirements.txt pulls i3-fe-core from a GitHub tag).

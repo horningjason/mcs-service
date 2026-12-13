@@ -25,8 +25,10 @@ docker run --rm -v "$PWD/tests:/app/tests:ro" \
 ```
 
 (`.dockerignore` excludes `**/tests/` from the image on purpose — production
-images should not ship tests — hence the mounts.) Last run 2026-08-23:
-**13 passed** in the container, 6 passed / 7 skipped on Windows.
+images should not ship tests — hence the mounts.) Last run 2026-12-06,
+after the move to `python:3.14-slim` (Python 3.14.10, OpenSSL 3.5.10):
+**13 passed** in the container. The previous run, 2026-08-23 on Python
+3.12.14, was also 13 passed; 6 passed / 7 skipped on Windows.
 
 ## Why this exists as a written record rather than just a docstring claim
 

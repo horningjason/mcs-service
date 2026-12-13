@@ -23,17 +23,16 @@ batch processing extension for converting large SOI files in a single operation.
 git clone https://github.com/horningjason/mcs-service
 cd mcs-service
 
-# 2. Create and activate a virtual environment
-python -m venv .venv
+# 2. Create the virtual environment (Python version comes from .python-version)
+uv venv
 
-# Windows
-.venv\Scripts\activate
+# 3. Install dependencies (deactivate any other project's venv first, see below)
+uv pip sync requirements.txt
 
-# macOS / Linux
-source .venv/bin/activate
-
-# 3. Install dependencies
-pip install -r requirements.txt
+# Activate it once per shell
+.venv\Scripts\Activate.ps1      # Windows PowerShell
+source .venv/Scripts/activate   # Windows Git Bash
+source .venv/bin/activate       # macOS / Linux
 
 # 4. Configure environment
 copy .env.example .env
@@ -43,7 +42,27 @@ copy .env.example .env
 python .\main.py
 ```
 
-**Prerequisites:** Python 3.10 or later.
+**Prerequisites:** [uv](https://docs.astral.sh/uv/). It installs Python 3.14,
+the version in `.python-version` and in the `Dockerfile`'s base image; local
+and container builds deliberately use the same version. `uv pip` installs
+into whichever venv is active (`VIRTUAL_ENV`) in preference to the `.venv` in
+the current directory, so deactivate a sibling service's venv first, or pass
+`--python .venv`.
+
+**Changing dependencies.** `requirements.in` lists the packages this service
+uses directly, and is the file to edit. `requirements.txt` is generated from it
+and pins every package, indirect ones included, for Windows and Linux alike;
+do not edit it by hand. After changing `requirements.in`:
+
+```bash
+uv pip compile requirements.in --universal --python-version 3.14 -o requirements.txt
+uv pip sync requirements.txt
+```
+
+Commit both files. The `Dockerfile` installs from `requirements.txt`, so the
+image gets exactly the versions tested locally. To take newer versions of
+indirect dependencies without changing `requirements.in`, add `--upgrade` to
+the compile.
 
 The server starts on `http://localhost:8000`. Verify with:
 
@@ -159,6 +178,7 @@ both launch paths. What was actually measured, on 2026-08-23:
 |---|---|---|
 | `python main.py` | Windows development workstation, Python 3.14.4 | no cert rejected, untrusted cert rejected, CA-signed cert accepted |
 | `gunicorn -c gunicorn.conf.py` | Debian 13 container built from this repo's `Dockerfile` — Python 3.12.14, gunicorn 23.0.0, uvicorn 0.46.0, OpenSSL 3.5.6 | 630 no-cert / untrusted-cert attempts across 1, 3 and 4 workers — **0 accepted**; 120 valid-cert attempts — all accepted with a real HTTP 200 |
+| committed suite, `tests/security` | Debian 13 container built from this repo's `Dockerfile` after the move to `python:3.14-slim` (2026-12-06) — Python 3.14.10, gunicorn 23.0.0, uvicorn 0.46.0, OpenSSL 3.5.10 | **13 passed**, 0 skipped (all 7 gunicorn cases ran). The 630-attempt stress measurement in the row above was not repeated on 3.14. |
 
 Both measurements were taken on a development workstation. Nothing about a
 deployment host's OpenSSL build, Python build, or TLS configuration has been
