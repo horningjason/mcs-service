@@ -18,7 +18,7 @@ batch processing extension for converting large SOI files in a single operation.
 
 ## Quick Start — Python
 
-```powershell
+```bash
 # 1. Clone the repository
 git clone https://github.com/horningjason/mcs-service
 cd mcs-service
@@ -30,16 +30,16 @@ uv venv
 uv pip sync requirements.txt
 
 # Activate it once per shell
+source .venv/bin/activate       # macOS / Linux
 .venv\Scripts\Activate.ps1      # Windows PowerShell
 source .venv/Scripts/activate   # Windows Git Bash
-source .venv/bin/activate       # macOS / Linux
 
 # 4. Configure environment
-copy .env.example .env
+cp .env.example .env
 # Edit .env as needed — set MCS_GPKG_PATH to your GeoPackage location
 
 # 5. Start the server
-python .\main.py
+python main.py
 ```
 
 **Prerequisites:** [uv](https://docs.astral.sh/uv/). It installs Python 3.14,
@@ -51,7 +51,7 @@ the current directory, so deactivate a sibling service's venv first, or pass
 
 **Changing dependencies.** `requirements.in` lists the packages this service
 uses directly, and is the file to edit. `requirements.txt` is generated from it
-and pins every package, indirect ones included, for Windows and Linux alike;
+and pins every package, indirect ones included, for macOS, Linux and Windows alike;
 do not edit it by hand. After changing `requirements.in`:
 
 ```bash
@@ -66,8 +66,8 @@ the compile.
 
 The server starts on `http://localhost:8000`. Verify with:
 
-```powershell
-Invoke-WebRequest http://localhost:8000/health | Select-Object -ExpandProperty Content
+```bash
+curl http://localhost:8000/health
 ```
 
 A healthy response looks like:
@@ -110,8 +110,8 @@ GIS data, `rcl_records` at `0`, and every query returning `468`. It does not exi
 
 The MCS runs as a single process on Linux, macOS, and Windows:
 
-```powershell
-python .\main.py
+```bash
+python main.py
 ```
 
 A gunicorn launch path also exists, for process supervision and the container
@@ -192,7 +192,7 @@ meets §2.8.1 PFS requirements for this deployment."
 
 Re-run the committed suite on the deployment host before relying on any of this:
 
-```powershell
+```bash
 python -m pytest tests/security -v
 ```
 
@@ -284,14 +284,14 @@ per-record log output.
 
 The included `submit_batch.py` script handles submission and result retrieval in a single command:
 
-```powershell
+```bash
 python submit_batch.py <input_file> <output_dir>
 ```
 
 **Example:**
 
-```powershell
-python submit_batch.py "D:\data\AGENCY_SOI.dat" "D:\data\results"
+```bash
+python submit_batch.py ~/data/AGENCY_SOI.dat ~/data/results
 ```
 
 The script displays a progress spinner while the file is processing and prints the conversion
@@ -299,7 +299,13 @@ summary on completion. Results are saved to the specified output directory.
 
 ### Submitting Manually
 
-If you prefer to submit directly via PowerShell without `submit_batch.py`:
+If you prefer to submit directly without `submit_batch.py`:
+
+```bash
+curl -sS -F "file=@$HOME/data/AGENCY_SOI.dat" -o ~/data/mcs_batch_results.zip http://localhost:8000/MsagToPidfLoBatch
+```
+
+Or in PowerShell:
 
 ```powershell
 Invoke-WebRequest -Uri http://localhost:8000/MsagToPidfLoBatch -Method POST `
@@ -370,7 +376,7 @@ src/                        Application source
 data/                       GeoPackage data files and runtime cache
   state.gpkg                RCL GeoPackage (operator-supplied)
   state.mcs.cache.json      JSON cache — rebuilt automatically when GPKG changes
-main.py                     Service launcher — `python .\main.py`
+main.py                     Service launcher — `python main.py`
 submit_batch.py             Client-side batch submission script
 tests/
   regression/               Regression test harness (input files and golden outputs

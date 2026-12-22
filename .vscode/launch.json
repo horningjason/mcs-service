@@ -7,7 +7,7 @@
             "request": "launch",
             "module": "uvicorn",
             "args": ["src.server:app", "--reload"],
-            "python": "${workspaceFolder}/.venv/Scripts/python.exe",
+            "python": "${command:python.interpreterPath}",
             "envFile": "${workspaceFolder}/.env",
             "jinja": true
         }
